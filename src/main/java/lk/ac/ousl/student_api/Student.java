@@ -13,5 +13,16 @@ public class Student {
     private String name;
     private String course;
 
-    // Getters and Setters here (or @Data if using Lombok)
+    // Default constructor
+    public Student() {}
+
+    // Getters and Setters
+    public Long getId() { return id; }
+    public void setId(Long id) { this.id = id; }
+    
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    
+    public String getCourse() { return course; }
+    public void setCourse(String course) { this.course = course; }
 }
