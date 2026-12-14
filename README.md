@@ -104,24 +104,6 @@ curl http://<HOST>/api/students
 curl http://<HOST>/actuator/health
 ```
 
-## 5. Configuration
-
-No secrets are stored in the repository. `application.properties` reads the database settings from environment variables:
-
-| Variable | Meaning |
-|---|---|
-| `DB_HOST` | RDS endpoint hostname |
-| `DB_USER` | Database user (`postgres`) |
-| `DB_PASS` | Database password |
-
-```properties
-spring.datasource.url=jdbc:postgresql://${DB_HOST}:5432/postgres?sslmode=require
-spring.datasource.username=${DB_USER}
-spring.datasource.password=${DB_PASS}
-spring.jpa.hibernate.ddl-auto=update
-management.endpoints.web.exposure.include=health,info
-management.endpoint.health.show-details=always
-```
 
 ## 6. Run locally
 
@@ -196,97 +178,6 @@ SonarCloud organisation and project key are defined as properties in `pom.xml`. 
 
 ## 10. FinOps
 
-All resources fit the AWS Free Tier / free-plan credits: one micro EC2 instance, one micro RDS instance, one small ECR repository, standard VPC networking. A **NAT Gateway was deliberately not deployed** (about USD 32+/month). See the report for the cost table.
+All resources fit the AWS Free Tier / free-plan credits: one micro EC2 instance, one micro RDS instance, one small ECR repository, standard VPC networking. A **NAT Gateway was deliberately not deployed** (about USD 32+/month).
 
-## 11. Teardown
 
-Delete resources immediately after the viva:
-
-```bash
-aws ec2 terminate-instances --instance-ids <instance-id> --region ap-southeast-2
-aws rds delete-db-instance --db-instance-identifier database-1 \
-  --skip-final-snapshot --delete-automated-backups --region ap-southeast-2
-aws ecr delete-repository --repository-name student-api --force --region ap-southeast-2
-```
-
-Then delete the subnets, custom route tables, security groups, Internet Gateway and VPC (console: VPC -> Delete VPC), remove the pipeline IAM access keys, and delete the GitHub secrets.
-
-## 12. Live demonstration commands
-
-Run on the EC2 host (EC2 Instance Connect). `scripts/demo.sh` runs the same steps with pauses for narration.
-
-```bash
-# set once
-export DB_HOST=<rds-endpoint>
-export BASE=http://localhost          # container published on host port 80
-
-# 1. App is running, from a non-root user, with its port mapping
-docker ps
-docker exec student-app whoami
-
-# 2. Health: overall UP and database UP
-curl -s $BASE/actuator/health | python3 -m json.tool
-
-# 3. Create and read a record through the API
-curl -s -X POST $BASE/api/students -H "Content-Type: application/json" \
-  -d '{"name":"Demo Student","course":"Cloud Computing"}'; echo
-curl -s $BASE/api/students | python3 -m json.tool
-
-# 4. Prove the data is in RDS, over TLS
-read -s -p "DB password: " PGPASSWORD; export PGPASSWORD; echo
-psql "host=$DB_HOST user=postgres dbname=postgres sslmode=require" \
-  -c "SELECT * FROM student;" \
-  -c "SELECT ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid();"
-
-# 5. RDS resolves to a private address
-getent hosts $DB_HOST
-```
-
-From **AWS CloudShell** (region `ap-southeast-2`): console evidence of the network and security design.
-
-```bash
-R=ap-southeast-2
-VPC=$(aws ec2 describe-vpcs --region $R --filters Name=cidr,Values=10.0.0.0/16 \
-      --query 'Vpcs[0].VpcId' --output text)
-
-# Subnets, CIDRs and AZs
-aws ec2 describe-subnets --region $R --filters Name=vpc-id,Values=$VPC \
-  --query 'Subnets[].[Tags[?Key==`Name`]|[0].Value,CidrBlock,AvailabilityZone]' --output table
-
-# Route tables: public has an IGW route, private does not
-aws ec2 describe-route-tables --region $R --filters Name=vpc-id,Values=$VPC \
-  --query 'RouteTables[].{Id:RouteTableId,Routes:Routes[].[DestinationCidrBlock,GatewayId],Subnets:Associations[].SubnetId}' --output json
-
-# DB-SG: 5432 allowed only from App-SG (source is a security-group ID)
-aws ec2 describe-security-groups --region $R --filters Name=group-name,Values=DB-SG \
-  --query 'SecurityGroups[0].IpPermissions' --output json
-
-# RDS is private
-aws rds describe-db-instances --region $R --db-instance-identifier database-1 \
-  --query 'DBInstances[0].[DBInstanceIdentifier,DBInstanceClass,PubliclyAccessible,Endpoint.Address]' --output table
-
-# Image published by the pipeline, tagged with the commit SHA
-aws ecr describe-images --region $R --repository-name student-api \
-  --query 'sort_by(imageDetails,&imagePushedAt)[-1].[imageTags,imagePushedAt]' --output json
-```
-
-From your **own laptop**: the database must not be reachable from the internet.
-
-```powershell
-Test-NetConnection <rds-endpoint> -Port 5432     # TcpTestSucceeded : False
-```
-
-Trigger the pipeline live:
-
-```bash
-git commit --allow-empty -m "Demo: trigger pipeline" && git push origin main
-# then open GitHub -> Actions and show Build/Sonar, Trivy and ECR push turning green
-```
-
-## 13. Known limitations and future work
-
-- Only create and list endpoints are implemented (no update/delete).
-- Unit tests are skipped in CI (`-DskipTests`) because the context test needs a database; add a test profile or Testcontainers.
-- Single EC2 host and single-AZ database; enable RDS Multi-AZ and place the app behind an ALB with Auto Scaling for resilience.
-- Use `sslmode=verify-full` with the RDS CA bundle, AWS Secrets Manager for credentials, and GitHub OIDC instead of long-lived IAM keys.
-- Restrict SSH to a single administrator IP.
